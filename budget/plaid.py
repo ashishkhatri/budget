@@ -5,8 +5,8 @@ What happens, and what's stored:
   password never reaches this app.
 - Plaid gives the app an *access token* for the "transactions" product only: read-only. This app
   never asks for account/routing numbers or payment features, so nothing here can move money.
-- Your Plaid secret and the access tokens are stored encrypted with your Windows login
-  (see secrets.py). Revoke access any time in the bank's settings or at my.plaid.com.
+- Your Plaid secret and the access tokens are stored encrypted: with your Windows login, or on a
+  Linux server with a key file next to the data (see secrets.py). Revoke access any time in the bank's settings or at my.plaid.com.
 
 Sync uses /transactions/sync with a saved cursor, so each run only fetches what changed.
 Transactions already imported from CSV/PDF files are matched up (same account, same amount,
@@ -69,6 +69,35 @@ def save_settings(con, client_id: Optional[str], secret: Optional[str], env: Opt
         put("plaid_secret", secrets.seal(secret.strip()))
     if env in HOSTS:
         put("plaid_env", env)
+
+
+def _rewrite_secrets(con, change) -> int:
+    """Apply ``change`` to the Plaid secret and every access token; returns how many changed."""
+    n = 0
+    row = con.execute("SELECT value FROM settings WHERE key = 'plaid_secret'").fetchone()
+    if row and row[0]:
+        new = change(row[0])
+        if new != row[0]:
+            con.execute("UPDATE settings SET value = ? WHERE key = 'plaid_secret'", (new,))
+            n += 1
+    for iid, tok in con.execute("SELECT id, access_token FROM plaid_items").fetchall():
+        new = change(tok)
+        if new != tok:
+            con.execute("UPDATE plaid_items SET access_token = ? WHERE id = ?", (new, iid))
+            n += 1
+    return n
+
+
+def reseal_all(con) -> int:
+    """Encrypt any secret stored only obfuscated (e.g. just moved from Windows) with this machine's key."""
+    with con:
+        return _rewrite_secrets(con, lambda v: secrets.seal(secrets.unseal(v)) if secrets.needs_reseal(v) else v)
+
+
+def unlock_all(con) -> int:
+    """For a copy going to a server: secrets readable anywhere (the server encrypts them again)."""
+    with con:
+        return _rewrite_secrets(con, secrets.unlocked_copy)
 
 
 # ---------- HTTP ----------

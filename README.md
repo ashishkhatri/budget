@@ -19,6 +19,28 @@ To restore a backup, close the app, copy the backup file over `data\budget.sqlit
 
 You can open the database in any SQLite tool, such as [DB Browser for SQLite](https://sqlitebrowser.org/), or from Python with `sqlite3`. Amounts are stored as integer cents in `amount_cents`. Negative amounts are money out and positive amounts are money in.
 
+## Running it on a home server
+
+Budget can also run on a Linux server (Debian or Ubuntu, e.g. a Proxmox container), so it's always on and other programs can use it. **Keep it on your home network:** don't forward its port to the internet.
+
+**Install on Proxmox** (run in the Proxmox host's shell; it creates a container):
+
+    bash -c "$(curl -fsSL https://raw.githubusercontent.com/ashishkhatri/budget/main/install/proxmox.sh)"
+
+Or on any Debian/Ubuntu machine: `curl -fsSL https://raw.githubusercontent.com/ashishkhatri/budget/main/install/linux.sh | bash`. Code goes to `/opt/budget`, data to `/var/lib/budget`, and a `budget` service listens on port 8765. Update later with `budget-update`.
+
+**What's different on a server:**
+- **Sign-in:** on the first visit you choose a password; everyone in the household uses it. Change it or sign out in Settings → Sign-in & API keys.
+- **API keys:** other programs, like a home assistant, use a key from Settings → Sign-in & API keys, sent as `Authorization: Bearer bk_…`. A key is shown once and stored only as a fingerprint. Keys can't make keys, change the password or delete all data.
+- **Encryption:** secrets are encrypted with `/var/lib/budget/secret.key`, made on the first start and readable only by the service. Back it up with the database: without it, the bank connections in a backup can't be used.
+- **Bank sync** runs every 6 hours (`BUDGET_SYNC_HOURS` in the service file).
+- **Local AI:** set Settings → Local AI → Server URL to the computer running LM Studio, e.g. `http://192.168.1.20:1234`.
+
+**Moving from Windows to a server** keeps your bank connections:
+1. Close Budget on Windows. In the Budget folder, run `.venv\Scripts\python -m budget --copy-for-server budget-for-server.sqlite`. This copies the database with the Plaid secret and bank connections readable, because Windows' encryption only works on that PC.
+2. On the server: `systemctl stop budget`, copy the file to `/var/lib/budget/budget.sqlite`, then `chown budget:budget /var/lib/budget/budget.sqlite` and `systemctl start budget`. On start it encrypts them again with the server's key.
+3. Delete `budget-for-server.sqlite` from the PC. Copy `data\receipts\` to `/var/lib/budget/receipts/` too if you keep receipt photos.
+
 ## Supported imports
 
 - **CSV**: Chase (checking and credit card), Bank of America, Wells Fargo, Capital One, American Express, Discover and Citi are detected automatically. Other banks' CSVs are handled by guessing which columns hold the Date, Description and Amount (or Debit and Credit).
@@ -108,12 +130,12 @@ Any OpenAI-compatible server works, including Ollama at `http://127.0.0.1:11434/
 **Security:**
 - **Your password:** you type it in Plaid's or the bank's window, never in this app.
 - **Read-only:** the app only asks for the *transactions* product. It never asks for account/routing numbers or payment features, so nothing here can move money.
-- **Encrypted storage:** your Plaid secret and the connection tokens are encrypted with your Windows login (DPAPI). A copy of the database or a backup can't use them on another computer or Windows account.
+- **Encrypted storage:** your Plaid secret and the connection tokens are encrypted: on Windows with your Windows login (DPAPI), on a server with its key file (`secret.key`, see below). A copy of the database or a backup can't use them without that.
 - **What Plaid sees:** Plaid, a third party, sees your transactions. That's the trade-off compared with file imports, where nothing leaves your computer.
 - **Revoking access:** at any time in Chase's settings (Security → Linked apps), at [my.plaid.com](https://my.plaid.com), or with **Disconnect** here.
 
 **How syncing works:**
-- **When it runs:** when the app starts, and whenever you click **Sync now**. Each sync fetches only what changed since the last one.
+- **When it runs:** when the app starts, every 6 hours while it runs (`BUDGET_SYNC_HOURS`), and whenever you click **Sync now**. Each sync fetches only what changed since the last one.
 - **Pending charges** are skipped until they post.
 - **Accounts** are matched by their last 4 digits ("Chase Credit Card 9743"), so synced and imported transactions share one account.
 - **No doubles:** a synced transaction that matches one you imported (same account, same amount, dates within 3 days) is linked instead of added. That includes ones in a catch-all account with no card number in its name.

@@ -1,0 +1,25 @@
+[Unit]
+Description=Budget, household budget tracker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=budget
+Group=budget
+WorkingDirectory=/opt/budget
+Environment=BUDGET_DATA_DIR=/var/lib/budget
+Environment=BUDGET_HOST=0.0.0.0
+Environment=BUDGET_PORT=@PORT@
+# Bank sync every N hours (0 = only when the service starts).
+Environment=BUDGET_SYNC_HOURS=6
+ExecStart=/opt/budget/.venv/bin/python -m budget
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/budget
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

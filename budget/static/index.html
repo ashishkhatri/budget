@@ -470,6 +470,19 @@ input[type=date]{border:1px solid var(--line);background:var(--panel);padding:6p
           <div id="backup-list" class="tiny" style="margin-top:10px"></div>
         </div>
         <div class="card">
+          <h3>Sign-in &amp; API keys</h3>
+          <p style="margin-top:0" class="tiny muted">API keys let other programs, like a home assistant, use Budget. A key is shown once, when you make it; keep it secret. Keys can't delete all data or manage keys.</p>
+          <div id="keys-list" class="tiny"></div>
+          <div class="row" style="margin-top:10px"><input type="text" id="key-name" placeholder="What will use it (e.g. Jarvis)" style="flex:1;min-width:160px"><button class="btn" id="key-add">Make a key</button></div>
+          <div id="key-made" class="tiny" style="margin-top:10px;display:none"></div>
+          <div id="pw-box" style="display:none;margin-top:14px">
+            <details><summary class="tiny">Change the password</summary>
+              <div class="row" style="margin-top:8px"><input type="password" id="pw-cur" placeholder="Current password" style="flex:1"><input type="password" id="pw-new" placeholder="New password (8+)" style="flex:1"><button class="btn small" id="pw-save">Change</button></div>
+            </details>
+            <div class="row" style="margin-top:10px"><button class="btn small" id="logout">Sign out</button></div>
+          </div>
+        </div>
+        <div class="card">
           <h3>Export &amp; reset</h3>
           <div class="row"><a class="btn" href="/api/export.csv">Export transactions CSV</a>
           <button class="btn danger" id="wipe">Delete all data…</button></div>
@@ -530,6 +543,13 @@ input[type=date]{border:1px solid var(--line);background:var(--panel);padding:6p
   </div>
   <div class="row" style="justify-content:flex-end;gap:8px;margin-top:6px"><button class="btn" id="add-cancel">Cancel</button><button class="btn primary" id="add-save">Add</button></div>
 </div></div>
+<div class="modal-bg" id="login-bg" style="z-index:60;background:var(--bg)"><form class="dialog" id="login-form" style="max-width:360px">
+  <h3 style="margin-top:0">Budget</h3>
+  <p class="tiny muted" id="login-intro" style="margin-top:0"></p>
+  <input type="password" id="login-pass" autocomplete="current-password" placeholder="Password" style="width:100%;margin-bottom:10px">
+  <div class="row" style="justify-content:flex-end"><button class="btn primary" type="submit" id="login-ok">Sign in</button></div>
+  <div class="tiny" id="login-msg" style="color:var(--bad,#c33);min-height:16px;margin-top:6px"></div>
+</form></div>
 <div class="modal-bg dialog-bg" id="dlg-bg"><div class="dialog" role="dialog" aria-modal="true"><p id="dlg-msg"></p><div id="dlg-extra" style="display:none;margin:-6px 0 16px"></div><div class="row" id="dlg-actions"></div></div></div>
 <div class="toast" id="toast"><span id="toast-msg"></span><span id="toast-actions" class="row"></span></div>
 
@@ -547,10 +567,12 @@ const pad=n=>String(n).padStart(2,'0');
 function shiftMonth(ym,d){let[y,m]=ym.split('-').map(Number);m+=d;while(m<1){m+=12;y--;}while(m>12){m-=12;y++;}return `${y}-${pad(m)}`;}
 async function api(path,opts={}){
   const o={...opts};
-  if(o.json!==undefined){o.method=o.method||'POST';o.headers={'Content-Type':'application/json'};o.body=JSON.stringify(o.json);delete o.json;}
+  o.headers={'X-Requested-With':'budget',...(o.headers||{})};
+  if(o.json!==undefined){o.method=o.method||'POST';o.headers['Content-Type']='application/json';o.body=JSON.stringify(o.json);delete o.json;}
   let r;
-  try{ r=await fetch(path,o); }catch(e){ throw new Error('Can’t reach the app. Is the Budget window (start.bat) still open?'); }
+  try{ r=await fetch(path,o); }catch(e){ throw new Error('Can’t reach Budget. Is it still running (the start.bat window, or the server)?'); }
   let d=null; try{d=await r.json();}catch(e){}
+  if(r.status===401&&d&&d.login&&path!=='/api/login'){ showLogin(); }
   if(!r.ok){ const err=new Error((d&&d.error)||('Request failed ('+r.status+')')); err.data=d; throw err; }
   return d;
 }
@@ -1516,7 +1538,7 @@ $('#cats-list').addEventListener('click',e=>{const id=e.target.dataset.delCat;if
 
 /* ---------- accounts & data ---------- */
 async function renderData(){
-  renderAISettings(); safe(renderPlaid);
+  renderAISettings(); safe(renderPlaid); safe(renderKeys);
   $('#db-path').textContent='Your database file: '+META.db_path;
   $('#accounts-list').innerHTML=META.accounts.length?META.accounts.map(a=>`<div class="list-row" style="align-items:center">
     <span><a href="#" class="mlink acct-link" data-acct="${a.id}" title="Show its transactions" style="font-weight:650">${esc(a.name)}</a>${a.plaid_item?' <span class="pill" title="Synced from your bank through Plaid">bank sync</span>':''} <span class="muted tiny">${a.tx_count} transactions${a.first_date?` · ${a.first_date} → ${a.last_date}`:''}</span></span>
@@ -1538,6 +1560,30 @@ $('#accounts-list').addEventListener('click',e=>{
     const done=()=>safe(async()=>{const v=inp.value.trim(); if(v&&v!==n) await api('/api/accounts/'+rn,{method:'PATCH',json:{name:v}}); refresh();});
     inp.addEventListener('keydown',ev=>{if(ev.key==='Enter')inp.blur();if(ev.key==='Escape'){inp.value=n;inp.blur();}}); inp.addEventListener('blur',done,{once:true}); }
   if(del) toast(`Delete “${n}” and all its transactions? (a backup is made first)`,[{label:'Delete',primary:true,danger:true,fn:()=>safe(async()=>{await api('/api/accounts/'+del,{method:'DELETE'});dashAccount='';refresh();})},{label:'Cancel',fn:hideToast}],10000);
+});
+async function renderKeys(){
+  const {keys,login}=await api('/api/keys');
+  $('#keys-list').innerHTML=keys.length?keys.map(k=>`<div class="row" style="padding:5px 0;border-bottom:1px solid var(--line)"><b>${esc(k.name)}</b><span class="muted">${esc(k.prefix)}… · ${k.last_used_at?'last used '+esc(k.last_used_at.slice(0,16)):'never used'}</span><div class="spacer"></div><button class="btn small danger" data-del-key="${k.id}">Revoke</button></div>`).join(''):'<span class="muted">No keys yet.</span>';
+  $('#pw-box').style.display=login?'':'none';
+}
+$('#keys-list').addEventListener('click',e=>{const id=e.target.dataset.delKey;if(!id)return;
+  dialog('Revoke this key? Whatever uses it stops working.',[{label:'Cancel',fn:()=>{}},{label:'Revoke',primary:true,danger:true,fn:()=>safe(async()=>{await api('/api/keys/'+id,{method:'DELETE'});renderKeys();})}]);});
+$('#key-add').addEventListener('click',()=>safe(async()=>{const r=await api('/api/keys',{json:{name:$('#key-name').value}});$('#key-name').value='';
+  const m=$('#key-made');m.style.display='';m.innerHTML=`Key for <b>${esc(r.name)}</b>. Copy it now; it won't be shown again:<input type="text" readonly value="${esc(r.key)}" style="width:100%;margin-top:6px;font-family:monospace" onclick="this.select()">`;renderKeys();}));
+$('#pw-save').addEventListener('click',()=>safe(async()=>{await api('/api/login/password',{json:{current:$('#pw-cur').value,password:$('#pw-new').value}});$('#pw-cur').value=$('#pw-new').value='';toast('Password changed.');}));
+$('#logout').addEventListener('click',()=>safe(async()=>{await api('/api/logout',{json:{}});showLogin();}));
+let loginShown=false;
+async function showLogin(){
+  if(loginShown) return; loginShown=true;
+  let st={setup:false}; try{ st=await (await fetch('/api/login/status')).json(); }catch(e){}
+  $('#login-intro').textContent=st.setup?'Choose a password for this Budget server (8 or more characters). Everyone in the household signs in with it.':'Sign in to your household budget.';
+  $('#login-ok').textContent=st.setup?'Set password':'Sign in';
+  $('#login-pass').autocomplete=st.setup?'new-password':'current-password';
+  $('#login-bg').classList.add('show'); $('#login-pass').focus();
+}
+$('#login-form').addEventListener('submit',async e=>{e.preventDefault();
+  try{ await api('/api/login',{json:{password:$('#login-pass').value}}); }catch(err){ $('#login-msg').textContent=err.message; return; }
+  $('#login-pass').value=''; $('#login-msg').textContent=''; $('#login-bg').classList.remove('show'); loginShown=false; refresh();
 });
 $('#backup-now').addEventListener('click',()=>safe(async()=>{const r=await api('/api/backup',{json:{}});toast('Backup saved: '+r.name);renderData();}));
 $('#wipe').addEventListener('click',()=>dialog('Delete all transactions, accounts, rules and budgets? A backup is made first.',[{label:'Cancel',fn:()=>{}},
@@ -1612,8 +1658,8 @@ $('#ai-url').addEventListener('change',async()=>{ await saveAISettings(); loadMo
 let plaidState=null;
 async function renderPlaid(){
   const p=plaidState=await api('/api/plaid');
-  const enc=p.encrypted?'<span class="muted tiny">🔒 Your Plaid secret and bank connections are stored encrypted with your Windows login.</span>'
-    :'<span class="tiny" style="color:var(--warn)">Secrets can only be encrypted on Windows; on this system they are stored obfuscated, not encrypted.</span>';
+  const enc=p.encrypted?'<span class="muted tiny">🔒 Your Plaid secret and bank connections are stored encrypted (with your Windows login, or on a server with its key file).</span>'
+    :'<span class="tiny" style="color:var(--warn)">Secrets aren’t encrypted on this system, only obfuscated.</span>';
   const keys=`<div class="field"><label>Client ID</label><input type="text" id="pl-id" value="${esc(p.client_id)}" autocomplete="off" style="width:100%"></div>
     <div class="field"><label>Secret</label><input type="password" id="pl-secret" autocomplete="new-password" placeholder="${p.has_secret?'Saved. Type a new one to replace it':'Paste the secret'}" style="width:100%"></div>
     <div class="field"><label>Environment</label><select id="pl-env"><option value="production" ${p.env==='production'?'selected':''}>Production (your real bank)</option><option value="sandbox" ${p.env==='sandbox'?'selected':''}>Sandbox (test banks only)</option></select></div>
@@ -1691,7 +1737,7 @@ $('#pv-ai-btn').addEventListener('click',()=>safe(()=>aiPreview(current)));
 function cancelPreviewAI(job){
   if(!job||!job.aiRunning||job.aiCancelled) return;
   job.aiCancelled=true;
-  try{ fetch('/api/ai/cancel',{method:'POST',keepalive:true,headers:{'Content-Type':'application/json'},body:JSON.stringify({tokens:[job.aiToken]})}); }catch(e){}
+  try{ fetch('/api/ai/cancel',{method:'POST',keepalive:true,headers:{'Content-Type':'application/json','X-Requested-With':'budget'},body:JSON.stringify({tokens:[job.aiToken]})}); }catch(e){}
   try{ job.aiAbort.abort(); }catch(e){}
 }
 function closePreview(){

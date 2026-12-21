@@ -7,11 +7,11 @@ import io
 import os
 from pathlib import Path
 
-from flask import Flask, Response, g, jsonify, request, send_from_directory
+from flask import Flask, Response, g, jsonify, request, send_from_directory, session
 
 from . import __version__
 from . import db as dbm
-from . import ai, duplicates, pipeline, plaid, receipts, recurring, reports
+from . import access, ai, duplicates, pipeline, plaid, receipts, recurring, reports
 from .categorize import detail_key, merchant_key, pattern_matches
 from .parsing import ParseError, parse_file
 
@@ -26,9 +26,25 @@ class ApiError(Exception):
         self.extra = extra
 
 
-def create_app(db_path=None) -> Flask:
+def _session_key(path: Path) -> bytes:
+    """The key that signs sign-in cookies, made once and kept with the data."""
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(os.urandom(32))
+    return path.read_bytes()
+
+
+def create_app(db_path=None, require_login: bool = False) -> Flask:
+    """``require_login``: the app listens on the network, so browsers need the password (see access.py)."""
     app = Flask(__name__, static_folder="static", static_url_path="/static")
     app.config["DB_PATH"] = str(db_path or DATA_DIR / "budget.sqlite")
+    app.config["REQUIRE_LOGIN"] = require_login
+    app.secret_key = _session_key(Path(app.config["DB_PATH"]).parent / "session.key")
+    app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
+                      PERMANENT_SESSION_LIFETIME=dt.timedelta(days=90))
+    throttle = access.Throttle()
     app.config["BACKUP_DIR"] = str(Path(app.config["DB_PATH"]).parent / "backups")
     app.config["MAX_CONTENT_LENGTH"] = 50 * 1024 * 1024
     dbm.init_db(app.config["DB_PATH"])
@@ -37,6 +53,7 @@ def create_app(db_path=None) -> Flask:
         with _c:
             pipeline.refresh_merchants(_c)
         receipts.clean_up(_c, app.config["DB_PATH"])
+        plaid.reseal_all(_c)          # secrets copied from Windows get this machine's encryption
     finally:
         _c.close()
 
@@ -61,6 +78,95 @@ def create_app(db_path=None) -> Flask:
 
     def body():
         return request.get_json(silent=True) or {}
+
+    # ---------------- who may use it (see access.py) ----------------
+    OPEN_API = ("/api/login", "/api/login/status")
+
+    @app.before_request
+    def _guard():
+        if not request.path.startswith("/api/"):
+            return None
+        g.by_key = False
+        auth = request.headers.get("Authorization", "")
+        if auth.lower().startswith("bearer "):
+            if not access.key_valid(con(), auth[7:].strip()):
+                return jsonify(error="That API key isn't valid."), 401
+            if request.path.startswith(access.NOT_FOR_KEYS):
+                return jsonify(error="API keys can't do that; use the app."), 403
+            g.by_key = True
+            return None
+        needs_login = app.config["REQUIRE_LOGIN"] or access.password_set(con())
+        if needs_login and request.path not in OPEN_API and not session.get("in"):
+            return jsonify(error="Please sign in.", login=True), 401
+        if (needs_login and request.method not in ("GET", "HEAD", "OPTIONS")
+                and request.headers.get("X-Requested-With") != "budget"):
+            return jsonify(error="Missing X-Requested-With header."), 400
+        return None
+
+    @app.get("/healthz")
+    def healthz():
+        return jsonify(ok=True, version=__version__)
+
+    @app.get("/api/login/status")
+    def login_status():
+        c = con()
+        needed = app.config["REQUIRE_LOGIN"] or access.password_set(c)
+        return jsonify(needed=needed, signed_in=bool(session.get("in")) or not needed,
+                       setup=needed and not access.password_set(c))
+
+    @app.post("/api/login")
+    def login():
+        """Sign in, or on the very first visit to a server, choose the password."""
+        c, pw, who = con(), body().get("password") or "", request.remote_addr
+        if not access.password_set(c):
+            if not app.config["REQUIRE_LOGIN"]:
+                raise ApiError("No password is set.")
+            try:
+                access.set_password(c, pw)
+            except ValueError as e:
+                raise ApiError(str(e))
+        elif throttle.blocked(who):
+            raise ApiError("Too many wrong passwords. Try again in a few minutes.", 429)
+        elif not access.check_password(c, pw):
+            throttle.failed(who)
+            raise ApiError("That's not the password.", 401)
+        session.clear()
+        session.permanent = True
+        session["in"] = True
+        return jsonify(ok=True)
+
+    @app.post("/api/logout")
+    def logout():
+        session.clear()
+        return jsonify(ok=True)
+
+    @app.post("/api/login/password")
+    def change_password():
+        c, b = con(), body()
+        if access.password_set(c) and not access.check_password(c, b.get("current") or ""):
+            raise ApiError("The current password isn't right.")
+        try:
+            access.set_password(c, b.get("password") or "")
+        except ValueError as e:
+            raise ApiError(str(e))
+        session["in"] = True
+        return jsonify(ok=True)
+
+    @app.get("/api/keys")
+    def keys_list():
+        return jsonify(keys=access.list_keys(con()), login=app.config["REQUIRE_LOGIN"] or access.password_set(con()))
+
+    @app.post("/api/keys")
+    def keys_add():
+        try:
+            return jsonify(access.make_key(con(), body().get("name")))
+        except ValueError as e:
+            raise ApiError(str(e))
+
+    @app.delete("/api/keys/<int:kid>")
+    def keys_delete(kid):
+        access.delete_key(con(), kid)
+        return jsonify(ok=True)
 
     def category_or_400(cid):
         row = con().execute("SELECT * FROM categories WHERE id = ?", (cid,)).fetchone()

@@ -144,6 +144,17 @@ MIGRATIONS = {
     -- file name of a saved receipt photo in data/receipts (see receipts.py)
     ALTER TABLE transactions ADD COLUMN receipt TEXT;
     """,
+    8: """
+    -- keys for other programs (e.g. a home assistant) to use the API; only a SHA-256 is kept (see access.py)
+    CREATE TABLE api_keys (
+        id           INTEGER PRIMARY KEY,
+        name         TEXT NOT NULL,
+        key_hash     TEXT NOT NULL UNIQUE,
+        prefix       TEXT NOT NULL,
+        created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+        last_used_at TEXT
+    );
+    """,
 }
 
 

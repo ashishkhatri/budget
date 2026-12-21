@@ -1,0 +1,4 @@
+# Extra packages for running Budget on a Linux server (install/linux.sh installs these).
+-r requirements.txt
+cryptography>=42
+waitress>=3.0,<4
