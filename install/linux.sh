@@ -81,6 +81,8 @@ cat > /usr/local/bin/budget-update <<EOF
 curl -fsSL https://raw.githubusercontent.com/$REPO/main/install/linux.sh | BUDGET_PORT=$PORT BUDGET_REPO=$REPO bash
 EOF
 chmod +x /usr/local/bin/budget-update
+# Also in /usr/bin: shells from 'pct enter' / 'pct exec' don't search /usr/local/bin.
+ln -sf /usr/local/bin/budget-update /usr/bin/budget-update
 systemctl daemon-reload
 systemctl enable budget >/dev/null 2>&1
 systemctl restart budget
