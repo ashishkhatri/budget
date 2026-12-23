@@ -360,6 +360,7 @@ input[type=date]{border:1px solid var(--line);background:var(--panel);padding:6p
       <div class="card kpi"><div class="label">Per month</div><div class="value" id="r-month">—</div><div class="hint">yearly and weekly charges averaged to a month</div></div>
       <div class="card kpi"><div class="label">Per year</div><div class="value" id="r-year">—</div><div class="hint">if everything keeps going</div></div>
     </div>
+    <div class="row" style="margin-bottom:10px"><div class="msel" id="f-freq"></div><span class="muted tiny" id="r-filter-note"></span></div>
     <div class="card" style="padding:0">
       <table class="fixed rec-table"><colgroup><col><col style="width:140px"><col style="width:140px"><col style="width:110px"><col style="width:120px"><col style="width:150px"><col style="width:170px"><col style="width:70px"></colgroup>
         <thead><tr><th class="sortable" data-table="r" data-sort="name">Merchant</th><th class="sortable" data-table="r" data-sort="freq">How often</th><th class="sortable num" data-table="r" data-sort="amount">Amount</th><th class="sortable num" data-table="r" data-sort="monthly">Per month</th><th class="sortable" data-table="r" data-sort="started" title="When these charges began, as far back as your imports go">Started</th><th class="sortable" data-table="r" data-sort="next">Next expected</th><th class="sortable" data-table="r" data-sort="category">Category</th><th></th></tr></thead>
@@ -623,6 +624,7 @@ function stateToParams(){
     if(txF.to) p.set('to',txF.to);
     if(txSort.k!=='date'||txSort.dir!=='desc'){ p.set('sort',txSort.k); p.set('dir',txSort.dir); }
   }
+  if(view==='recurring'&&recFreq.length) p.set('freq',recFreq.join(','));
   if(view==='merchants'){ if(mF.q) p.set('q',mF.q); if(mF.sort!=='spent'||mF.dir!=='desc'){ p.set('sort',mF.sort); p.set('dir',mF.dir); } }
   return p;
 }
@@ -657,6 +659,7 @@ function loadFromURL(){
     const k=p.get('sort'); txSort=['date','description','merchant','amount','account'].includes(k)?{k,dir:p.get('dir')==='asc'?'asc':'desc'}:{k:'date',dir:'desc'};
     selected.clear();
   }
+  if(v==='recurring') recFreq=(p.get('freq')||'').split(',').filter(f=>f in FREQ_DAYS);
   if(v==='merchants'){ const k=p.get('sort'); const ok=['spent','count','median','last','name','category'].includes(k);
     mF={q:p.get('q')||'',sort:ok?k:'spent',dir:ok?(p.get('dir')==='asc'?'asc':'desc'):'desc'}; }
   return v;
@@ -1178,11 +1181,15 @@ function lazyMore(tbody){
 }
 
 /* ---------- recurring ---------- */
-let recItems=[], recShowHidden=false;
+let recItems=[], recShowHidden=false, recFreq=[];      // recFreq: the "How often" filter ([] = all)
+const fFreq=MultiSelect($('#f-freq'),{noun:'frequency',plural:'frequencies',onChange:v=>{ recFreq=v; syncURL(); renderRecurringRows(); }});
+const recShown=r=>!recFreq.length||recFreq.includes(r.frequency);
 const FREQ_DAYS={weekly:7,biweekly:14,monthly:30.44,bimonthly:60.88,quarterly:91.31,every4months:121.75,semiannual:182.63,yearly:365.25};
 async function renderRecurring(){
   const d=await api('/api/recurring'); recItems=d.items;
-  $('#r-count').textContent=d.active_count; $('#r-month').textContent=money0(d.monthly_cents); $('#r-year').textContent=money0(d.yearly_cents);
+  const freqs=[...new Set(recItems.map(r=>r.frequency))].sort((a,b)=>FREQ_DAYS[a]-FREQ_DAYS[b]);
+  fFreq.set(freqs.map(f=>{ const n=recItems.filter(r=>r.frequency===f&&r.active&&!r.dismissed).length;
+    return {value:f,label:recItems.find(r=>r.frequency===f).label+(n?` (${n})`:'')}; }),recFreq);
   renderRecurringRows();
 }
 function dueText(r){
@@ -1211,10 +1218,16 @@ function renderRecurringRows(){
   const st=tableSort.r, G={name:r=>r.merchant,freq:r=>FREQ_DAYS[r.frequency],amount:r=>r.amount_cents,monthly:r=>r.monthly_cents,
     started:r=>r.first_date,next:r=>r.next_date,category:r=>cat(r.category_id).name};
   const idx=sortedBy(recItems.map((r,i)=>i),i=>G[st.k](recItems[i]),st.dir);
-  const pick=f=>idx.filter(i=>f(recItems[i]));
+  const pick=f=>idx.filter(i=>recShown(recItems[i])&&f(recItems[i]));
+  // totals follow the "How often" filter
+  const act0=recItems.filter(r=>recShown(r)&&r.active&&!r.dismissed);
+  $('#r-count').textContent=act0.length;
+  $('#r-month').textContent=money0(act0.reduce((a,r)=>a+r.monthly_cents,0));
+  $('#r-year').textContent=money0(act0.reduce((a,r)=>a+r.yearly_cents,0));
+  $('#r-filter-note').textContent=recFreq.length?'Totals above count only these.':'';
   const act=pick(r=>r.active&&!r.dismissed), stop=pick(r=>!r.active&&!r.dismissed), hid=pick(r=>r.dismissed);
   $('#r-body').innerHTML=act.length?act.map(i=>recRow(recItems[i],i)).join('')
-    :`<tr><td colspan="8" class="empty">${recItems.length?'No active recurring charges.':'Nothing recurring found yet. It needs a few months of history: import more statements.'}</td></tr>`;
+    :`<tr><td colspan="8" class="empty">${recItems.length?(recFreq.length?'No active recurring charges this often.':'No active recurring charges.'):'Nothing recurring found yet. It needs a few months of history: import more statements.'}</td></tr>`;
   $('#r-stopped-body').innerHTML=stop.length?`<tr class="rec-sec"><td colspan="8">Possibly stopped <span class="muted tiny">· no charge when the next one was due</span></td></tr>`+stop.map(i=>recRow(recItems[i],i)).join(''):'';
   $('#r-hidden-body').innerHTML=hid.length?`<tr class="rec-sec"><td colspan="8"><a href="#" id="rec-toggle-hidden">${recShowHidden?'▾':'▸'} Hidden (${hid.length})</a></td></tr>`
     +(recShowHidden?hid.map(i=>recRow(recItems[i],i)).join(''):''):'';
